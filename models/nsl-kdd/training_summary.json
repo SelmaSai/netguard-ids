@@ -1,0 +1,23 @@
+{
+  "dataset": "nsl-kdd",
+  "models": {
+    "random_forest": {
+      "accuracy": 0.7377,
+      "f1_macro": 0.4773,
+      "detection_rate": 0.5593,
+      "false_positive_rate": 0.0266
+    },
+    "xgboost": {
+      "accuracy": 0.7735,
+      "f1_macro": 0.5534,
+      "detection_rate": 0.6242,
+      "false_positive_rate": 0.0293
+    },
+    "ensemble": {
+      "accuracy": 0.768,
+      "f1_macro": 0.5256,
+      "detection_rate": 0.6141,
+      "false_positive_rate": 0.0287
+    }
+  }
+}

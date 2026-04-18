@@ -1,0 +1,168 @@
+version: "3.9"
+
+# ============================================================
+# NetGuard IDS — Production Docker Compose
+# Quick start:
+#   cp configs/config.example.yaml configs/config.yaml
+#   cp .env.example .env && docker compose up --build
+# With capture: docker compose --profile capture up --build
+# ============================================================
+
+services:
+
+  postgres:
+    image: postgres:15-alpine
+    container_name: netguard-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB:       ${DB_NAME:-netguard}
+      POSTGRES_USER:     ${DB_USER:-netguard}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:-netguard_secret}
+      PGDATA:            /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/postgres/init.sql:/docker-entrypoint-initdb.d/01_init.sql:ro
+    ports:
+      - "${DB_PORT:-5432}:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-netguard} -d ${DB_NAME:-netguard}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+    networks:
+      - netguard-net
+
+  redis:
+    image: redis:7-alpine
+    container_name: netguard-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redis_data:/data
+    ports:
+      - "${REDIS_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    networks:
+      - netguard-net
+
+  api:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.api
+    image: netguard-api:latest
+    container_name: netguard-api
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DB_HOST:         postgres
+      DB_PORT:         5432
+      DB_NAME:         ${DB_NAME:-netguard}
+      DB_USER:         ${DB_USER:-netguard}
+      DB_PASSWORD:     ${DB_PASSWORD:-netguard_secret}
+      REDIS_HOST:      redis
+      REDIS_PORT:      6379
+      LOG_LEVEL:       ${LOG_LEVEL:-INFO}
+      DEBUG:           ${DEBUG:-false}
+      NETGUARD_CONFIG: /app/configs/config.yaml
+    volumes:
+      - ./models:/app/models:ro
+      - ./data:/app/data:ro
+      - ./configs:/app/configs:ro
+      - logs_data:/app/logs
+    ports:
+      - "${API_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      - netguard-net
+
+  dashboard:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.dashboard
+    image: netguard-dashboard:latest
+    container_name: netguard-dashboard
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_URL:         http://api:8000
+      NETGUARD_CONFIG: /app/configs/config.yaml
+    volumes:
+      - ./configs:/app/configs:ro
+      - logs_data:/app/logs
+    ports:
+      - "${DASHBOARD_PORT:-8501}:8501"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+    networks:
+      - netguard-net
+
+  capture:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.capture
+    image: netguard-capture:latest
+    container_name: netguard-capture
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      API_URL:           http://localhost:${API_PORT:-8000}
+      CAPTURE_INTERFACE: ${CAPTURE_INTERFACE:-eth0}
+      NETGUARD_CONFIG:   /app/configs/config.yaml
+      LOG_LEVEL:         ${LOG_LEVEL:-INFO}
+    volumes:
+      - ./configs:/app/configs:ro
+      - logs_data:/app/logs
+    network_mode: host
+    cap_add:
+      - NET_RAW
+      - NET_ADMIN
+    profiles:
+      - capture
+
+  nginx:
+    image: nginx:1.25-alpine
+    container_name: netguard-nginx
+    restart: unless-stopped
+    depends_on:
+      - api
+      - dashboard
+    volumes:
+      - ./docker/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "80:80"
+      - "443:443"
+    profiles:
+      - production
+    networks:
+      - netguard-net
+
+volumes:
+  postgres_data:
+  redis_data:
+  logs_data:
+
+networks:
+  netguard-net:
+    driver: bridge
